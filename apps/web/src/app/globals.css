@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+/*
+ * NetScope design tokens. Dark-first: black/charcoal surfaces, restrained
+ * cyan accent, semantic status colours used only for status.
+ */
+@theme {
+  --color-ns-bg: #0a0c0f;
+  --color-ns-surface: #111419;
+  --color-ns-raised: #171b21;
+  --color-ns-border: #232a33;
+  --color-ns-border-strong: #2f3843;
+  --color-ns-text: #e6eaef;
+  --color-ns-muted: #8a95a3;
+  --color-ns-faint: #5b6573;
+  --color-ns-accent: #22b8cf;
+  --color-ns-accent-dim: #12606d;
+  --color-ns-ok: #3fb950;
+  --color-ns-warn: #d29922;
+  --color-ns-error: #f85149;
+
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-ns-bg text-ns-text antialiased;
+    font-feature-settings: "tnum" 1;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ns-accent;
+  }
+}
