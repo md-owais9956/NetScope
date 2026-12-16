@@ -19,8 +19,12 @@ class EngineBuild(BaseModel):
 class EngineCapabilities(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    pcap_backend: Literal["npcap", "libpcap", "none"]
+    pcap_backend: Literal["npcap", "libpcap", "none"] = Field(
+        description="Capture library loaded at runtime by the engine"
+    )
+    pcap_version: str | None = Field(default=None, max_length=256)
     live_capture: bool
+    live_capture_detail: str | None = Field(default=None, max_length=1000, description="Why live capture is off")
     offline_capture: bool
 
 

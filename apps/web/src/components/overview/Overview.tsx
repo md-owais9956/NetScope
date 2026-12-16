@@ -1,6 +1,6 @@
 "use client";
 
-import { CaptureEmptyState } from "./CaptureEmptyState";
+import { TrafficOverview } from "./TrafficOverview";
 import { SystemStatus } from "./SystemStatus";
 import { useHealth } from "@/lib/useHealth";
 
@@ -41,7 +41,7 @@ export function Overview() {
 
       {state.kind === "ready" && <SystemStatus health={state.data} />}
 
-      <CaptureEmptyState />
+      <TrafficOverview />
     </div>
   );
 }

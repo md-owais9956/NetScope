@@ -36,6 +36,7 @@ def create_db_engine(database_url: str) -> Engine:
 
     if url.get_backend_name() == "sqlite":
         connect_args["check_same_thread"] = False
+        connect_args["timeout"] = 30  # seconds to wait for the writer lock
         if url.database and url.database != ":memory:":
             Path(url.database).parent.mkdir(parents=True, exist_ok=True)
 

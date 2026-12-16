@@ -3,13 +3,15 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { useLive } from "@/lib/live";
 import { NAV_ITEMS } from "@/lib/navigation";
 
 export function Sidebar() {
   const pathname = usePathname();
+  const { capture, recentAlerts } = useLive();
 
   return (
-    <nav aria-label="Main" className="flex w-56 shrink-0 flex-col border-r border-ns-border bg-ns-surface">
+    <nav aria-label="Main" className="flex w-56 shrink-0 flex-col border-r border-ns-border bg-ns-surface print:hidden">
       <div className="border-b border-ns-border px-4 py-4">
         <p className="flex items-center gap-2 font-mono text-sm font-semibold tracking-tight text-ns-text">
           <span aria-hidden="true" className="inline-block size-2.5 rounded-full border-2 border-ns-accent" />
@@ -19,36 +21,27 @@ export function Sidebar() {
       </div>
       <ul className="flex-1 space-y-0.5 p-2">
         {NAV_ITEMS.map((item) => {
-          if (item.milestone !== null) {
-            // Not yet functional: rendered as plain text, not as a link or button.
-            return (
-              <li key={item.href}>
-                <span
-                  aria-disabled="true"
-                  title={`Available in Milestone ${item.milestone}`}
-                  className="flex items-center justify-between rounded px-3 py-1.5 text-sm text-ns-faint"
-                >
-                  {item.label}
-                  <span className="rounded border border-ns-border px-1 font-mono text-[10px]">
-                    M{item.milestone}
-                  </span>
-                </span>
-              </li>
-            );
-          }
-          const active = pathname === item.href;
+          const active = item.href === "/" ? pathname === "/" : pathname === item.href || pathname.startsWith(`${item.href}/`);
+          let badge: string | null = null;
+          if (item.href === "/capture" && capture.active) badge = "Active";
+          if (item.href === "/alerts" && recentAlerts.length > 0) badge = `${recentAlerts.length} new`;
           return (
             <li key={item.href}>
               <Link
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`block rounded px-3 py-1.5 text-sm ${
+                className={`flex items-center justify-between rounded px-3 py-1.5 text-sm ${
                   active
                     ? "bg-ns-raised text-ns-text shadow-[inset_2px_0_0_var(--color-ns-accent)]"
                     : "text-ns-muted hover:bg-ns-raised hover:text-ns-text"
                 }`}
               >
                 {item.label}
+                {badge && (
+                  <span className="rounded border border-ns-border-strong px-1 font-mono text-[10px] text-ns-muted">
+                    {badge}
+                  </span>
+                )}
               </Link>
             </li>
           );

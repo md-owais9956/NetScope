@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (engine via Zig/clang, API, dashboard)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Bootstrap admin-free toolchain
+        shell: pwsh
+        run: ./scripts/bootstrap-toolchain.ps1
+      - name: Set up API and dashboard dependencies
+        shell: pwsh
+        run: ./scripts/setup.ps1
+      - name: All test suites (engine ctest, ruff + pytest, tsc + vitest)
+        shell: pwsh
+        run: ./scripts/test-all.ps1
+      - name: Production build of the dashboard
+        working-directory: apps/web
+        run: npm run build
+
+  linux:
+    name: Linux (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [linux, linux-asan]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+      - name: Configure, build and test the engine
+        working-directory: engine
+        run: |
+          cmake --preset ${{ matrix.preset }} -DNETSCOPE_WARNINGS_AS_ERRORS=ON
+          cmake --build --preset ${{ matrix.preset }}
+          ctest --test-dir build/${{ matrix.preset }} --output-on-failure
+      - uses: actions/setup-python@v5
+        if: matrix.preset == 'linux'
+        with:
+          python-version: "3.12"
+      - name: API tests against the Linux engine
+        if: matrix.preset == 'linux'
+        working-directory: apps/api
+        run: |
+          python -m pip install --disable-pip-version-check -q -r requirements-dev.txt
+          python -m ruff check .
+          python -m ruff format --check .
+          python -m pytest

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(netscope_engine
-  VERSION 0.1.0
+  VERSION 1.0.0
   DESCRIPTION "NetScope packet capture and analysis engine"
   LANGUAGES CXX)
 
@@ -13,7 +13,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 option(NETSCOPE_BUILD_TESTS "Build engine unit tests" ON)
-option(NETSCOPE_WITH_PCAP "Enable live capture via Npcap (Windows) / libpcap (Linux) when found" ON)
+option(NETSCOPE_WITH_PCAP "Load Npcap (Windows) / libpcap (Linux) at runtime for live capture" ON)
 option(NETSCOPE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(NETSCOPE_ENABLE_SANITIZERS "Enable ASan/UBSan (GCC/Clang, non-Windows)" OFF)
 
@@ -21,21 +21,12 @@ include(NetScopeWarnings)
 include(NetScopeDependencies)
 
 # ---------------------------------------------------------------------------
-# Optional packet-capture SDK. The engine always builds without it; offline
-# pcap-file mode does not depend on libpcap/Npcap.
+# Live capture uses Npcap (Windows) / libpcap (Linux, macOS) loaded at RUNTIME
+# (src/capture/pcap_runtime.cpp). No SDK is needed to build, and the binary
+# starts on machines without a capture library: --health then reports
+# live_capture=false with the reason, and offline .pcap analysis still works.
 # ---------------------------------------------------------------------------
-set(NETSCOPE_PCAP_BACKEND "none")
-if(NETSCOPE_WITH_PCAP)
-  find_package(PCAP)
-  if(PCAP_FOUND)
-    if(WIN32)
-      set(NETSCOPE_PCAP_BACKEND "npcap")
-    else()
-      set(NETSCOPE_PCAP_BACKEND "libpcap")
-    endif()
-  endif()
-endif()
-message(STATUS "NetScope: packet capture backend = ${NETSCOPE_PCAP_BACKEND}")
+message(STATUS "NetScope: runtime capture library loading = ${NETSCOPE_WITH_PCAP}")
 
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/netscope/version.hpp.in
@@ -46,8 +37,17 @@ configure_file(
 # Core library: everything except main(), so tests link the same code.
 # ---------------------------------------------------------------------------
 add_library(netscope_core STATIC
+  src/core/aggregator.cpp
   src/core/build_info.cpp
-  src/core/cli.cpp)
+  src/core/cli.cpp
+  src/core/net_types.cpp
+  src/core/session.cpp
+  src/core/stdio_sink.cpp
+  src/capture/pcap_file.cpp
+  src/capture/pcap_live.cpp
+  src/capture/pcap_runtime.cpp
+  src/parser/application.cpp
+  src/parser/parser.cpp)
 
 target_include_directories(netscope_core
   PUBLIC
@@ -57,11 +57,12 @@ target_include_directories(netscope_core
 target_link_libraries(netscope_core PUBLIC netscope::json)
 netscope_set_warnings(netscope_core)
 
-target_compile_definitions(netscope_core PUBLIC
-  NETSCOPE_PCAP_BACKEND="${NETSCOPE_PCAP_BACKEND}")
-if(PCAP_FOUND)
-  target_link_libraries(netscope_core PUBLIC PCAP::PCAP)
-  target_compile_definitions(netscope_core PUBLIC NETSCOPE_HAVE_PCAP=1)
+find_package(Threads REQUIRED)
+target_link_libraries(netscope_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+if(NETSCOPE_WITH_PCAP)
+  target_compile_definitions(netscope_core PRIVATE NETSCOPE_WITH_PCAP_RUNTIME=1)
+else()
+  target_compile_definitions(netscope_core PRIVATE NETSCOPE_WITH_PCAP_RUNTIME=0)
 endif()
 
 add_executable(netscope-engine src/main.cpp)

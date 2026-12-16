@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 API_ROOT = Path(__file__).resolve().parents[2]  # apps/api
 REPO_ROOT = API_ROOT.parents[1]  # repository root
 
-API_VERSION = "0.1.0"
+API_VERSION = "1.0.0"
 
 
 class Settings(BaseSettings):
@@ -49,8 +49,28 @@ class Settings(BaseSettings):
     engine_probe_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     engine_probe_cache_seconds: float = Field(default=30.0, ge=0, le=3600)
 
+    engine_stop_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+
     ws_heartbeat_seconds: float = Field(default=5.0, ge=0.5, le=300)
     ws_max_message_bytes: int = Field(default=64 * 1024, ge=1024, le=1024 * 1024)
+    # Concurrent /ws/live connections (audit P3-3).
+    ws_max_connections: int = Field(default=16, ge=1, le=1000)
+    # Packet summaries forwarded to each browser per second. The full,
+    # rate-limited sample is stored and browsable in the packet explorer.
+    ws_packets_per_second: int = Field(default=25, ge=0, le=1000)
+
+    # Uploaded capture files (offline analysis). Deleted after analysis.
+    uploads_dir: Path = API_ROOT / "data" / "uploads"
+    max_upload_bytes: int = Field(default=512 * 1024 * 1024, ge=1024, le=16 * 1024 * 1024 * 1024)
+
+    # Database writer batching (architecture.md §3.5).
+    db_flush_seconds: float = Field(default=1.0, gt=0, le=60)
+    # Rows (packet summaries + samples) buffered before a write. Live captures
+    # also flush every db_flush_seconds; larger batches mainly speed up imports.
+    db_flush_rows: int = Field(default=5000, ge=1, le=100_000)
+
+    # How often the retention job runs.
+    retention_interval_seconds: float = Field(default=600.0, ge=5, le=86_400)
 
     @field_validator("cors_origins")
     @classmethod

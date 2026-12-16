@@ -8,7 +8,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('windows-zig', 'windows-msvc')]
+    [ValidateSet('windows-zig', 'windows-zig-release', 'windows-msvc')]
     [string]$EnginePreset = 'windows-zig'
 )
 

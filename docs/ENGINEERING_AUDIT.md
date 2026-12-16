@@ -277,3 +277,35 @@ Ubuntu. That would also close P2-7.
 `next dev` (Next.js 16) creates `apps/web/AGENTS.md` (managed guidance for coding agents).
 It appeared during this audit's dev-server check. It was **not** committed; decide whether to
 commit it or add it to `.gitignore`.
+
+## 8. Follow-up in version 1.0.0 (2026-12-16)
+
+Status of the open findings after Milestones 2–7. The table rows above are left as they were
+recorded on 2026-12-12.
+
+| ID | Status in 1.0.0 | Evidence |
+|---|---|---|
+| P2-1 | **Fixed.** The engine never links Npcap/libpcap; it loads `wpcap.dll` from `System32\Npcap` (then `System32`) or `libpcap.so` at runtime. `FindPCAP.cmake` was removed | `--health` on this machine (no Npcap): starts, `live_capture: false` with the reason; Linux: detects libpcap 1.10.4 |
+| P2-6 | Open | No MSVC machine |
+| P2-7 | **Engine verified, rest open.** `linux` and `linux-asan` presets build with GCC 13.3 and `-Werror` and pass all tests on Ubuntu 24.04 (WSL 2); live capture tested with libpcap 1.10.4 on loopback. The API and dashboard were not run on Linux | WSL build and test logs |
+| P2-8 | **Partly addressed.** The production dashboard build was loaded in headless Chrome against a real API with imported captures; all 10 pages rendered real data under the production CSP. No automated browser tests exist | Screenshots, manual check |
+| P2-9 | **Workflow added, never run.** `.github/workflows/ci.yml`: Windows (`test-all.ps1` + `next build`) and Linux (`linux`, `linux-asan`, API tests) | Runs on the first push |
+| P3-1 | Open | Docker daemon not running |
+| P3-2 | **Fixed.** Production builds send a Content-Security-Policy (`default-src 'self'`, `connect-src` limited to the API, `frame-ancestors 'none'`); `'unsafe-inline'` remains for Next.js inline bootstrap scripts | Header checked on `next start` |
+| P3-3 | **Fixed.** At most `NETSCOPE_WS_MAX_CONNECTIONS` (16) concurrent `/ws/live` connections; further ones are closed with code 1013 | `test_api_hardening.py` |
+| P3-4, P3-5 | Open | Unchanged code paths |
+| P3-9 | **Fixed.** The ctest runs the engine through `expect_exit.cmake`, which requires exit code exactly 2; a crash fails | `engine/tests/CMakeLists.txt` |
+| P3-10 | Open, documented | |
+| P3-12 | **Fixed.** The dashboard's single live connection has a staleness watchdog: no message for 3 heartbeat intervals marks it stale and reconnects | `liveSocket.test.ts` |
+| P3-13 | Open, upstream | |
+
+### 8.1 New findings during Milestones 2–7, all fixed
+
+| Finding | Severity | Fix |
+|---|---|---|
+| During file import the engine's output queue silently dropped about 97% of packet summaries (1 M-packet file: 32 k stored) | P1 (data loss) | File reads block instead of dropping; drops during live capture are counted (`output_dropped`) and reported as suppressed |
+| Live capture on an idle interface never ended: a blocking `pcap_next_ex` did not return (Linux TPACKET_V3 starts the read timeout only after the first packet), so `--duration`, `stop` and the final `bye` hung | P1 | Non-blocking reads with a bounded wait on the handle, `pcap_breakloop` at shutdown, regression test with a source that blocks until interrupted |
+| Packet rows inserted one `INSERT` per row through the ORM (1 M rows: 239 s) | P2 (performance) | Core `executemany`, 5000-row batches: 70 s |
+| Packet-explorer protocol filter was case-sensitive (`dns` found nothing) | P3 | Case-insensitive comparison |
+| GCC-only `-Wsign-conversion` errors in the pcapng option parser and netmask conversion (clang accepted them) | P3 (build) | Fixed; Linux CI matrix added |
+| Capture page never pre-filled defaults when loading settings failed | P3 | Pre-fill waits for loading to finish, not for success |

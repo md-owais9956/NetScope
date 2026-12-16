@@ -5,17 +5,17 @@ without needing the real C++ build."""
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
 from app.services.engine_probe import CachedEngineProbe, probe_engine
+from tests.conftest import make_fake_engine
 
 VALID = {
     "name": "netscope-engine",
     "version": "0.1.0",
-    "ipc_protocol_version": 1,
+    "ipc_protocol_version": 2,
     "build": {
         "compiler": "clang 20",
         "platform": "windows",
@@ -23,21 +23,14 @@ VALID = {
         "cxx_standard": 202002,
         "build_type": "debug",
     },
-    "capabilities": {"pcap_backend": "none", "live_capture": False, "offline_capture": False},
+    "capabilities": {
+        "pcap_backend": "none",
+        "pcap_version": None,
+        "live_capture": False,
+        "live_capture_detail": "Npcap is not installed",
+        "offline_capture": True,
+    },
 }
-
-
-def make_fake_engine(tmp_path: Path, body: str) -> Path:
-    script = tmp_path / "fake_engine.py"
-    script.write_text(body, encoding="utf-8")
-    if sys.platform == "win32":
-        launcher = tmp_path / "fake_engine.cmd"
-        launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="ascii")
-    else:
-        launcher = tmp_path / "fake_engine"
-        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="ascii")
-        launcher.chmod(0o755)
-    return launcher
 
 
 def test_missing_binary_is_unavailable(tmp_path: Path) -> None:

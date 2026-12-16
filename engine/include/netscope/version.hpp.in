@@ -11,6 +11,7 @@ inline constexpr int kEngineVersionPatch = @PROJECT_VERSION_PATCH@;
 
 // Version of the NDJSON protocol spoken over the engine's stdin/stdout pipes.
 // Bumped whenever an event or command changes incompatibly.
-inline constexpr int kIpcProtocolVersion = 1;
+// 1: --health only (Milestone 1). 2: capture/read event stream.
+inline constexpr int kIpcProtocolVersion = 2;
 
 }  // namespace netscope

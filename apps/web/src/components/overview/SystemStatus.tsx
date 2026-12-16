@@ -57,12 +57,23 @@ export function SystemStatus({ health }: { health: HealthResponse }) {
             <KeyValue k="Version" v={engine.info.version} mono />
             <KeyValue k="Compiler" v={`${engine.info.build.compiler} · ${cxxLabel(engine.info.build.cxx_standard)}`} mono />
             <KeyValue k="Platform" v={`${engine.info.build.platform} / ${engine.info.build.architecture}`} mono />
-            <KeyValue k="Capture SDK linked" v={engine.info.capabilities.pcap_backend} mono />
-            <KeyValue k="Live capture" v={engine.info.capabilities.live_capture ? "Supported" : "Not in this build"} />
             <KeyValue
-              k="Offline (.pcap)"
-              v={engine.info.capabilities.offline_capture ? "Supported" : "Not in this build"}
+              k="Capture library"
+              v={
+                engine.info.capabilities.pcap_backend === "none"
+                  ? "Not installed"
+                  : (engine.info.capabilities.pcap_version ?? engine.info.capabilities.pcap_backend)
+              }
+              mono
             />
+            <KeyValue k="Live capture" v={engine.info.capabilities.live_capture ? "Available" : "Unavailable"} />
+            <KeyValue
+              k="Offline (.pcap / .pcapng)"
+              v={engine.info.capabilities.offline_capture ? "Available" : "Unavailable"}
+            />
+            {!engine.info.capabilities.live_capture && engine.info.capabilities.live_capture_detail && (
+              <p className="mt-2 text-[11px] text-ns-faint">{engine.info.capabilities.live_capture_detail}</p>
+            )}
           </dl>
         ) : (
           <p className="text-sm text-ns-muted">

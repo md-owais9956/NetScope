@@ -2,11 +2,8 @@
 
 #include <string>
 
+#include "../capture/pcap_runtime.hpp"
 #include "netscope/version.hpp"
-
-#ifndef NETSCOPE_PCAP_BACKEND
-#define NETSCOPE_PCAP_BACKEND "none"
-#endif
 
 namespace netscope {
 namespace {
@@ -76,15 +73,15 @@ BuildInfo current_build_info() {
 #else
     info.build_type = "debug";
 #endif
-    // Which capture SDK the binary was linked against. This says nothing about
-    // whether capture is implemented; see the capability flags below.
-    info.pcap_backend = NETSCOPE_PCAP_BACKEND;
-    // Capability flags must describe what this binary can actually do. No
-    // capture code exists yet (live capture: Milestone 2/3, pcap file reader:
-    // Milestone 2), so both are false even when an SDK is linked. Set each one
-    // to true only in the commit that implements and tests that capability.
-    info.live_capture_supported = false;
-    info.offline_capture_supported = false;
+    // Capability flags describe what this binary can do on this machine
+    // (audit P1-1): live capture only when the capture library actually
+    // loaded; the offline reader is built in and has no dependency.
+    const PcapRuntime& rt = pcap_runtime();
+    info.pcap_backend = rt.backend;
+    info.pcap_version = rt.version;
+    info.capture_detail = rt.loaded ? std::string() : rt.detail;
+    info.live_capture_supported = rt.loaded;
+    info.offline_capture_supported = true;
     return info;
 }
 
@@ -101,7 +98,10 @@ nlohmann::json to_json(const BuildInfo& info) {
           {"build_type", info.build_type}}},
         {"capabilities",
          {{"pcap_backend", info.pcap_backend},
+          {"pcap_version", info.pcap_version.empty() ? nlohmann::json(nullptr) : nlohmann::json(info.pcap_version)},
           {"live_capture", info.live_capture_supported},
+          {"live_capture_detail",
+           info.capture_detail.empty() ? nlohmann::json(nullptr) : nlohmann::json(info.capture_detail)},
           {"offline_capture", info.offline_capture_supported}}},
     };
 }

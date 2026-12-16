@@ -4,6 +4,7 @@
 
 .PARAMETER Preset
     windows-zig  (default; uses the toolchain from bootstrap-toolchain.ps1)
+    windows-zig-release (optimised build; the API prefers this binary when it exists)
     windows-msvc (requires Visual Studio 2022 Build Tools with the C++ workload; not yet verified)
 
 .PARAMETER NoTest
@@ -12,10 +13,11 @@
 .EXAMPLE
     PS> .\scripts\build-engine.ps1
     PS> .\scripts\build-engine.ps1 -Preset windows-msvc
+    PS> .\scripts\build-engine.ps1 -Preset windows-zig-release
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('windows-zig', 'windows-msvc')]
+    [ValidateSet('windows-zig', 'windows-zig-release', 'windows-msvc')]
     [string]$Preset = 'windows-zig',
     [switch]$NoTest
 )

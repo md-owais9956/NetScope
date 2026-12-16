@@ -31,6 +31,7 @@ DEFAULT_SEARCH_PATHS: tuple[Path, ...] = tuple(
     for rel in (
         "windows-msvc/Release",
         "windows-msvc/Debug",
+        "windows-zig-release",
         "windows-zig",
         "linux",
         "linux-asan",

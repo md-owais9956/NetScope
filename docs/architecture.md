@@ -1,151 +1,202 @@
 # NetScope Architecture
 
-> Status: Milestone 1 (bootstrap). Sections marked **(planned, M*n*)** describe design
-> decisions that are not implemented yet. Everything else exists in the repository.
+> Status: version 1.0.0. All seven milestones are implemented. Sections marked **(not
+> implemented)** describe designs that are documented for the future but do not exist in the code.
 
 ## 1. Goals and non-goals
 
-NetScope captures real packets on an interface the operator is authorized to monitor,
-parses protocol headers safely, aggregates traffic into time windows, stores bounded
-history, detects explainable anomalies and presents all of it in a web dashboard.
+NetScope captures real packets on an interface the operator is authorized to monitor (or
+reads a capture file), parses protocol headers safely, aggregates traffic into one-second
+windows, stores bounded history, detects explainable anomalies and presents all of it in a
+web dashboard.
 
-Non-goals: payload inspection beyond protocol metadata, TLS decryption, credential
-extraction, active scanning beyond an explicit, rate-limited ARP sweep of a user-selected
-private subnet, and any internet-facing capture service.
+Non-goals: payload storage or inspection beyond protocol metadata, TLS decryption,
+credential extraction, active scanning of any kind, and any internet-facing capture service.
+NetScope is passive: it never sends packets.
 
 ## 2. Component overview
 
 ```mermaid
 flowchart LR
-    NIC[(Network interface)] -->|Npcap / libpcap| CAP
-    PCAP[(Offline .pcap file)] --> CAP
+    NIC[(Network interface)] -->|Npcap / libpcap, loaded at runtime| CAP
+    PCAP[(.pcap / .pcapng file)] --> CAP
     subgraph ENGINE[netscope-engine  C++20  minimum privilege]
-        CAP[Capture source] -->|bounded ring queue| PAR[Parser]
-        PAR --> AGG[Aggregator 1s windows]
+        CAP[Capture source] -->|SPSC ring, drops when full| PAR[Parser]
+        PAR --> AGG[Aggregator 1 s windows]
+        AGG --> OUT[stdout writer thread]
     end
-    AGG -->|NDJSON over stdout pipe| SUP
+    OUT -->|NDJSON over stdout pipe| SUP
     SUP -->|control over stdin pipe| CAP
     subgraph API[FastAPI backend  unprivileged]
-        SUP[Engine supervisor] --> BUS[Event bus]
-        BUS --> WR[Batched DB writer]
-        BUS --> DET[Anomaly rules]
+        SUP[Capture manager + engine supervisor] --> ING[Session ingestor]
+        ING --> DET[Detection rules]
+        ING --> WR[Batched DB writer thread]
+        ING --> BUS[Event bus]
         BUS --> WS[/ws/live]
         REST[REST /api/v1]
+        RET[Retention job]
     end
-    WR --> DB[(SQLite / PostgreSQL)]
+    WR --> DB[(SQLite WAL)]
     REST --> DB
+    RET --> DB
     WS --> WEB[Next.js dashboard]
     REST --> WEB
 ```
 
 | Layer | Component | Language | Responsibility |
 |---|---|---|---|
-| A | Capture engine (`engine/src/capture`) | C++20 | Interface enumeration, live capture (Npcap/libpcap), offline pcap reading, BPF filters, drop statistics |
-| B | Parser (`engine/src/parser`) | C++20 | Bounds-checked decoding of Ethernet, ARP, IPv4/6, TCP, UDP, ICMP, DNS, HTTP request line/host, TLS ClientHello SNI |
-| C | Aggregator (`engine/src/aggregator`) | C++20 | Per-second counters (bytes, packets, per protocol, per endpoint, in/out), top-N tables, sampled packet summaries |
-| D | Backend API (`apps/api`) | Python / FastAPI | Session lifecycle, engine supervision, REST, WebSocket fan-out, validation |
-| E | Storage (`apps/api/app/db`, `apps/api/migrations`) | SQLAlchemy + Alembic | Sessions, packet metadata (no payload), aggregates, devices, endpoints, alerts, settings, retention |
-| F | Analytics & detection (`apps/api/app/services`) | Python | Rolling windows, rule-based anomaly detection, later statistical baselines |
-| G | Dashboard (`apps/web`) | Next.js + TypeScript + Tailwind | Overview, live traffic, packet explorer, protocols, devices, endpoints, alerts, reports, settings |
+| A | Capture (`engine/src/capture`) | C++20 | Runtime loading of Npcap/libpcap, interface enumeration, live capture with BPF filters and drop statistics, dependency-free `.pcap`/`.pcapng` reader |
+| B | Parser (`engine/src/parser`) | C++20 | Bounds-checked decoding: Ethernet (+VLAN), Linux SLL/SLL2, raw IP, BSD loopback, ARP, IPv4 (+fragments), IPv6 (+extension headers), TCP, UDP, ICMP, ICMPv6/NDP, DNS, DHCP, TLS ClientHello (SNI, versions), HTTP request method and Host |
+| C | Aggregator and session (`engine/src/core`) | C++20 | Per-second windows (protocols, transport, endpoints, conversations, neighbors, DNS, SNI, HTTP hosts, malformed counts, capture counters), rate-limited packet summaries, NDJSON output |
+| D | Backend API (`apps/api/app/api`, `app/websocket`) | Python / FastAPI | Capture sessions, engine supervision, file upload, REST, WebSocket fan-out, validation, CSRF and Host checks |
+| E | Storage (`apps/api/app/models`, `apps/api/migrations`) | SQLAlchemy 2 + Alembic | Sessions, packet metadata (no payload), 1 s traffic samples, per-session tables, devices, endpoints, alerts, settings |
+| F | Analytics and detection (`apps/api/app/services`) | Python | Rule-based detection, bucketed history, protocol statistics, reports, retention |
+| G | Dashboard (`apps/web`) | Next.js + TypeScript + Tailwind | Overview, capture, live traffic, packet explorer, protocols, devices, endpoints, alerts, reports, settings |
 
 ## 3. Key decisions
 
-### 3.1 Engine ⇄ backend IPC: child process with anonymous pipes (planned, M3)
+### 3.1 Engine ⇄ backend IPC: child process with anonymous pipes
 
-The API spawns `netscope-engine` as a child process (`subprocess` with an argument
-vector, never a shell) and talks to it over the child's **stdin/stdout pipes**:
+The API spawns `netscope-engine` as a child process (`subprocess` with an argument vector,
+never a shell) and talks to it over the child's **stdin/stdout pipes**:
 
-* **stdout**: newline-delimited JSON (NDJSON) events: `hello`, `stats` (1 s aggregate),
-  `packets` (bounded batch of packet *summaries*), `error`, `bye`.
-* **stdin**: NDJSON control commands: `stop`, `ping`.
-* **stderr**: human-readable logs, forwarded to the API log.
+* **stdout**: newline-delimited JSON (NDJSON), protocol version 2: `hello`, `stats` (one per
+  1 s window), `packets` (batches of packet *summaries*), `error`, `bye`, `pong`.
+  The exact schema is in [packet-engine.md](packet-engine.md) and is validated on the API side
+  by pydantic models (`app/schemas/engine_events.py`); invalid lines are counted and ignored.
+* **stdin**: NDJSON control commands `{"type":"stop"}` and `{"type":"ping"}`.
+* **stderr**: human-readable diagnostics. The API keeps the last lines for error reports.
 
-Why: anonymous pipes have **no listening endpoint** at all, so no other local user or
-remote host can connect to the engine. That satisfies "restrict local IPC to authorized local
-processes" more strongly than a localhost TCP port or a named pipe, and it works the same
-way on Windows and Linux. NDJSON is easy to debug and test. A binary framing can replace it
-later if benchmarks show serialization is the bottleneck.
+Anonymous pipes have **no listening endpoint**, so no other local user or remote host can
+connect to the engine. This works the same way on Windows and Linux.
 
-Fallback (documented, not default): if an installation requires the engine to run as a
-separately elevated process (for example, Npcap installed in *admin-only* mode), the engine
-can connect *out* to the API on `127.0.0.1` and authenticate with a per-session random token
-passed via an environment variable. A malicious local process cannot get that token.
+Not implemented: an "engine connects out to the API with a per-session token" mode for
+installations where only an elevated process may capture.
 
 ### 3.2 Privilege separation
 
-* **Windows**: Npcap installed with default options lets non-admin users capture, so
-  neither the engine nor the API needs elevation. If Npcap was installed with *"Restrict
-  Npcap driver's access to Administrators only"*, only the engine is elevated (fallback
-  above), never the API or web server.
+* **Windows**: with Npcap installed without the *"Restrict Npcap driver's access to
+  Administrators only"* option, nothing needs elevation. The engine loads `wpcap.dll` with
+  `LoadLibraryExW` from `System32\Npcap` at runtime; when Npcap is missing it still starts and
+  reports `live_capture: false` with the reason.
 * **Linux**: grant capabilities to the engine binary only:
-  `sudo setcap cap_net_raw,cap_net_admin=eip build/netscope-engine`. The API and web run
-  as a normal user.
+  `sudo setcap cap_net_raw,cap_net_admin=eip engine/build/linux/netscope-engine`. The API and web
+  run as a normal user. `libpcap.so` is loaded with `dlopen` at runtime.
+* File analysis needs no capture library and no privileges. BPF filters on files do need the
+  pcap library (the engine uses `pcap_compile` through the same runtime binding).
 
-### 3.3 Capture abstraction (planned, M2)
+### 3.3 Capture abstraction
 
 ```cpp
-class CaptureSource {                 // engine/include/netscope/capture/
+class CaptureSource {                       // engine/include/netscope/capture.hpp
   public:
-    virtual ~CaptureSource() = default;
-    virtual Result<void> open(const CaptureConfig&) = 0;
-    virtual NextResult next(RawPacket& out) = 0;   // timeout / packet / end / error
-    virtual CaptureStats stats() const = 0;        // received / dropped (if exposed)
-    virtual void break_loop() = 0;
+    virtual NextStatus next(RawPacket& out) = 0;  // Packet / Timeout / EndOfInput / Error
+    virtual CaptureStats stats() const = 0;       // received, dropped_kernel, filtered_out
+    virtual std::uint32_t link_type() const = 0;
+    ...
 };
 ```
 
-Implementations: `PcapLiveSource` (Npcap and libpcap share the pcap API; compiled only
-when the pcap SDK is found at configure time) and `PcapFileSource`, a **dependency-free**
-reader for classic `.pcap` files. The file reader means offline demo mode, CI and parser
-tests work even on machines without Npcap/libpcap.
+Implementations: `PcapLiveSource` (Npcap and libpcap share the pcap API, bound at runtime) and
+`PcapFileSource`, a dependency-free reader for classic pcap (both byte orders, micro- and
+nanosecond timestamps) and pcapng (SHB/IDB/EPB/SPB/PB; other blocks skipped; per-interface
+timestamp resolution). Reader limits: 256 KiB per record, 16 MiB per block.
 
-### 3.4 Threading and backpressure in the engine (planned, M2–M3)
+### 3.4 Threading and backpressure in the engine
 
 ```
-capture thread ──► SPSC ring (fixed capacity, preallocated slots) ──► parse+aggregate thread ──► emit thread
+live:  capture thread ──► SPSC ring (fixed, preallocated) ──► parse+aggregate thread ──► stdout writer thread
+file:  read + parse + aggregate inline (no ring, no drops) ──────────────────────────► stdout writer thread
 ```
 
-* The ring buffer has a fixed capacity. When it is full the capture thread **drops and counts**
-  instead of blocking, so the kernel buffer is never stalled by downstream work.
-* The aggregator emits one `stats` event per second and at most `N` packet summaries per
-  second (configurable). Packets beyond that are still counted but are not serialized.
-* If the API reads stdout too slowly, the emit thread drops `packets` batches first and
-  never drops `stats`.
-* Counters reported: captured, processed, dropped by kernel/driver, dropped by queue,
-  queue high-water mark, processing rate.
+* **Live**: the ring has a fixed capacity (`--queue`, default 8192). When it is full the capture
+  thread **drops and counts** instead of blocking, so the driver buffer is never stalled by
+  downstream work. Windows are wall-clock seconds and are emitted even when idle.
+* **Live reads never block indefinitely.** On several platforms (Linux TPACKET_V3 among them)
+  the pcap read timeout starts only when a packet arrives, so a blocking read on an idle
+  interface may never return. The capture thread therefore uses non-blocking reads and waits on
+  the handle itself (`poll` on the selectable descriptor, or the Npcap read event) for at most
+  100 ms, and `pcap_breakloop` wakes it at shutdown. `--duration` and `stop` take effect within
+  about 100 ms even when no traffic arrives.
+* **File**: windows follow packet timestamps; no idle windows are invented.
+* At most `--packet-rate` packet summaries are produced per window (live default 200/s, file
+  default 2000 per second of traffic); the rest are counted as `packets_suppressed`. Statistics
+  always count every packet.
+* The stdout writer queues events. During **live capture**, if the API reads too slowly, it
+  drops `packets` batches (counted per summary as `output_dropped`) and never drops `stats`,
+  `error` or lifecycle events. When **reading a file** it waits instead, so no summary is lost.
+* Counters: received, processed, dropped by kernel/driver, dropped by the ring, queue high
+  water mark, summaries emitted/suppressed, output drops.
 
-### 3.5 Backend data flow (planned, M3–M6)
+### 3.5 Backend data flow
 
-* The supervisor task reads engine stdout and publishes typed events to an in-process
-  async event bus with bounded subscriber queues. Slow WebSocket clients lose old updates
-  instead of slowing everything else down.
-* A DB writer task batches inserts (default: flush every 1 s or 500 rows) and runs them
-  off the event loop. Capture never waits on the database because the engine is a separate
-  process and the bus is bounded.
-* Retention: packet metadata kept for `NETSCOPE_RETENTION_PACKETS_HOURS` (default 24 h),
-  1 s aggregates rolled up into 1 min after 24 h, 1 min kept for 30 days (all configurable).
+* `CaptureManager` starts one engine process per session (one session at a time). Reader
+  threads pass stdout lines to the event loop through a bounded queue, so a slow API blocks
+  the pipe instead of growing memory.
+* `SessionIngestor` validates each event, updates totals, runs the detection rules on each
+  `stats` window, collects device/endpoint/name observations and publishes live events
+  (`capture_state`, `stats`, `capture_progress`, `packets` limited to 25 summaries/s, `alert`) to
+  the `EventBus`. Each WebSocket subscriber has a bounded queue that drops its oldest messages.
+* Database writes are batched (every `db_flush_seconds` = 1 s or `db_flush_rows` = 5000 rows)
+  and run in a worker thread using Core `executemany` inserts.
+* When a session ends, the row records the final status (`completed`, `stopped`, `failed`), the
+  end reason and the engine's error, if any. Sessions left `running` by a crashed API are marked
+  `failed` at the next start.
+* Retention (every 10 min): packet metadata is deleted `retention_packet_hours` (24 h) after
+  its session started; sessions with their samples, tables and alerts after
+  `retention_session_days` (30 d). Devices and endpoints whose last session is gone are removed.
+  One-second samples are not rolled up into coarser buckets; history queries bucket them on read.
 
-### 3.6 Storage
+### 3.6 Detection
 
-SQLAlchemy 2.x ORM with Alembic migrations. SQLite in WAL mode for local use; the URL is a
-single setting (`NETSCOPE_DATABASE_URL`), so PostgreSQL can be added later without code
-changes beyond the driver. Migrations live in `apps/api/migrations` (next to the models
-they describe) instead of a top-level `database/` folder, so Alembic autogenerate can
-import the models without path hacks.
+Rules run per one-second window in `app/services/detection.py` and are fully explainable:
+each alert stores its rule, subject, a human-readable description and the evidence (counts,
+thresholds, samples). Repeats of the same rule and subject within 5 minutes increment the
+existing alert's `count`.
 
-### 3.7 Frontend
+| Rule | Severity | Trigger (defaults, editable in Settings) |
+|---|---|---|
+| `port_scan` | high | one host sends SYNs to ≥ 50 distinct ports in 1 s |
+| `host_sweep` | medium | one host probes (SYN / ICMP echo) ≥ 30 distinct hosts in 1 s |
+| `arp_scan` | medium | one host ARP-requests ≥ 30 distinct addresses in 1 s |
+| `syn_flood` | high | ≥ 500 SYNs/s from one host |
+| `traffic_spike` | medium | throughput ≥ 5 × the EWMA baseline and ≥ 1 MB/s (after 30 windows of baseline) |
+| `dns_failures` | low | ≥ 30 NXDOMAIN responses/s |
+| `malformed_traffic` | low | ≥ 100 malformed packets/s |
+| `arp_conflict` | high | one IP claimed by two MACs via ARP/NDP |
+| `capture_drops` | low | the driver or the engine dropped packets |
+| `new_device` | info | live capture only: a MAC not seen in any earlier session |
 
-Next.js App Router, client components for live views, a typed API client and a single
-WebSocket hook with automatic reconnection. Charts use Recharts (planned, M4). The browser
-receives only aggregated events and paginated packet pages, never the raw stream.
+These are heuristics. They can miss slow scans and can fire on legitimate bursts.
 
-### 3.8 Remote dashboard mode (planned, post-M7)
+### 3.7 Storage
 
-An agent (engine plus a thin API in *agent* mode) on the monitored machine makes an
-**outbound** TLS WebSocket connection to a central dashboard, authenticates with a
-per-agent token and pushes only aggregates. The central side cannot change interfaces or
-filters unless an agent-side allow-list permits it. A hosted dashboard **cannot** capture
-from a user's network without a locally installed agent.
+SQLAlchemy 2 with Alembic migrations (`apps/api/migrations`). SQLite in WAL mode with
+`synchronous=NORMAL` and one batched writer. Timestamps are stored as UTC. The database URL is a
+single setting (`NETSCOPE_DATABASE_URL`); only SQLite is tested.
+
+Tables: `capture_sessions`, `packets` (header metadata only), `traffic_samples` (one row per
+1 s window with protocol/transport JSON), `session_endpoints`, `session_names`,
+`session_conversations`, `devices`, `endpoints`, `alerts`, `settings`.
+
+### 3.8 Frontend
+
+Next.js App Router with client components. One `LiveProvider` owns the only WebSocket, reduces
+its messages into shared state (capture state, the last 120 s of statistics, a packet sample
+buffer, recent alerts) and reconnects with exponential backoff, including when the socket stays
+open but no heartbeat arrives for three intervals. REST data is loaded with a small `useApi` hook
+that keeps the previous data on errors.
+
+Charts are hand-written SVG (no chart library), following one set of rules: one y axis, 2 px
+lines, hairline grid, a crosshair tooltip that lists every series (keyboard accessible), a legend
+for two or more series, a table view for every chart, and categorical colors validated for
+color-vision deficiency on the dark surface. A protocol keeps its color for the page's lifetime.
+
+### 3.9 Remote dashboard mode (not implemented)
+
+An agent on the monitored machine would make an **outbound** TLS WebSocket connection to a
+central dashboard and push only aggregates. A hosted dashboard cannot capture from a user's
+network without a locally installed agent.
 
 ## 4. Repository layout
 
@@ -154,11 +205,11 @@ NetScope/
 ├── apps/
 │   ├── api/            FastAPI backend (app/, migrations/, tests/)
 │   └── web/            Next.js dashboard (src/app, src/components, src/lib)
-├── engine/             C++20 engine (include/, src/, tests/, cmake/)
-├── docs/               Architecture, API, engine, setup, security docs
-├── scripts/            PowerShell and POSIX helper scripts
-├── tests/              Cross-component integration tests (planned, M3+)
-│   └── fixtures/pcap/  Sample captures for offline mode (planned, M2)
+├── engine/             C++20 engine (include/, src/{capture,parser,core}, tests/)
+├── docs/               Architecture, API, engine, setup, security, benchmarks
+├── scripts/            PowerShell helpers and the fixture generator
+├── tests/fixtures/pcap Deterministic sample captures (scripts/make_fixtures.py)
+├── .github/workflows   CI (Windows + Linux)
 ├── docker-compose.yml  API + web containers (the engine runs on the host)
 └── .env.example
 ```
@@ -167,25 +218,20 @@ NetScope/
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Npcap not installed / admin-only mode on Windows | No live capture | Engine reports `pcap_backend: none` in `--health`; offline pcap mode (M2) will not depend on Npcap; elevation fallback limited to the engine |
-| No C++20 compiler on dev machine (this machine had GCC 6.3) | Engine does not build | Documented MSVC path plus an admin-free Zig/clang toolchain from `scripts/bootstrap-toolchain.ps1` |
-| Docker Desktop cannot capture host traffic on Windows (runs in a VM) | Containerized engine sees only VM traffic | The engine is never containerized on Windows; compose runs only API and web |
-| High packet rates overwhelm Python | Lag and memory growth | Aggregation happens in C++. Bounded queues on both sides. Packet summaries are rate-limited |
-| Malformed/hostile packets | Memory-safety bugs | Span-based bounds-checked reader, no pointer arithmetic on raw buffers, malformed/truncated fixtures in tests, ASan/UBSan preset (`linux-asan`); CI and fuzzing planned |
-| `wpcap.dll` lives in `System32\Npcap`, outside the default DLL search path | A normally linked engine cannot start at all (STATUS_DLL_NOT_FOUND, see ENGINEERING_AUDIT P2-1) | M2 loads `wpcap.dll` explicitly (delay-load or `LoadLibraryEx` from the Npcap directory) and degrades to "live capture unavailable" |
-| SQLite write contention | API stalls | WAL mode, a single batched writer, retention jobs |
-| Sensitive metadata (IPs, hostnames, DNS queries) | Privacy | No payload storage, retention limits, localhost-only binding by default, documented data handling |
-| Node 20 is end-of-life and newer tooling requires Node ≥20.19 | Tooling drift | Versions pinned to ranges that still support 20.18. Docs recommend Node 22 LTS |
+| Npcap not installed or admin-only on Windows | No live capture | Runtime loading: the engine still runs, reports why, and file analysis keeps working |
+| Docker Desktop cannot capture host traffic on Windows | Containerized engine sees only VM traffic | The engine is not containerized; compose runs only API and web |
+| High packet rates overwhelm Python | Lag and memory growth | Aggregation in C++, bounded queues on both sides, rate-limited summaries ([benchmarks.md](benchmarks.md)) |
+| Malformed or hostile packets | Memory-safety bugs | Bounds-checked `ByteReader` with sticky failure, DNS pointer limits, size limits in the file reader, random and bit-flip fuzz tests, ASan/UBSan preset in CI |
+| SQLite write contention | API stalls | WAL, one batched writer thread, 30 s busy timeout |
+| Sensitive metadata (IPs, hostnames, DNS names) | Privacy | No payloads or URL paths stored, retention limits, loopback-only binding |
+| Heuristic detection | False positives / negatives | Every alert shows its rule, threshold and evidence; thresholds are configurable |
 
 ## 6. Milestones
 
-1. **Bootstrap** (this milestone): monorepo, CMake engine with build/health info and tests,
-   FastAPI with health + WebSocket heartbeat + DB init, Next.js shell with live system status,
-   docs, scripts.
-2. **Packet engine**: capture abstraction, interface enumeration, pcap file reader, Ethernet /
-   ARP / IPv4 / IPv6 / TCP / UDP / ICMP / DNS parsing, tests with synthetic + pcap fixtures.
-3. **Backend integration**: engine supervisor, NDJSON protocol, session lifecycle, models, aggregation, REST.
-4. **Monitoring dashboard**: overview, live traffic, packet explorer, protocol charts.
-5. **Devices & endpoints**: passive discovery, endpoint statistics, search, reports.
-6. **Anomaly detection**: rule engine, alert persistence, acknowledgement.
-7. **Hardening**: benchmarks, security review, integration tests, release docs.
+1. **Bootstrap**: monorepo, engine health/version CLI, API health and WebSocket, dashboard shell.
+2. **Packet engine**: capture abstraction, runtime pcap loading, pcap/pcapng reader, parsers, fixtures, fuzz tests.
+3. **Backend integration**: supervisor, NDJSON v2, sessions, models and migration, REST, file import.
+4. **Monitoring dashboard**: overview, capture control, live traffic, packet explorer, protocol analytics.
+5. **Devices and endpoints**: passive discovery (ARP, NDP, DHCP, local traffic), search, session reports.
+6. **Anomaly detection**: rule engine, alert persistence, deduplication, acknowledgement.
+7. **Hardening**: benchmarks and performance fixes, cross-site write protection, WebSocket limits, CI, release docs.

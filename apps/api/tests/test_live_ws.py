@@ -9,7 +9,8 @@ def test_hello_then_ping_pong(client: TestClient) -> None:
     with client.websocket_connect("/ws/live", headers={"Origin": "http://localhost:3000"}) as ws:
         hello = ws.receive_json()
         assert hello["type"] == "hello"
-        assert hello["protocol"] == 1
+        assert hello["protocol"] == 2
+        assert hello["capture"] == {"active": False, "session_id": None}
         assert hello["heartbeat_seconds"] == 0.5
 
         ws.send_json({"type": "ping"})

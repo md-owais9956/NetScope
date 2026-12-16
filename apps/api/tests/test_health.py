@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from app.core.config import Settings
+from app.core.config import API_VERSION, Settings
 from app.main import create_app
 
 
@@ -12,7 +12,7 @@ def test_health_reports_degraded_when_engine_missing(client: TestClient) -> None
     body = resp.json()
     assert body["status"] == "degraded"
     assert body["environment"] == "test"
-    assert body["components"]["api"] == {"status": "ok", "version": "0.1.0"}
+    assert body["components"]["api"] == {"status": "ok", "version": API_VERSION}
     assert body["components"]["database"]["status"] == "ok"
     assert body["components"]["database"]["dialect"] == "sqlite"
     engine = body["components"]["engine"]

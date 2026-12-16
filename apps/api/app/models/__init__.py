@@ -1,10 +1,27 @@
-"""ORM models.
+"""ORM models. Importing this package registers every table on Base.metadata."""
 
-Importing this package registers every model on ``Base.metadata`` so Alembic
-autogenerate can see them. Capture, traffic, device, endpoint and alert models
-arrive with Milestone 3 (see docs/architecture.md).
-"""
+from app.models.entities import (
+    Alert,
+    CaptureSession,
+    Device,
+    Endpoint,
+    PacketRecord,
+    SessionConversation,
+    SessionEndpoint,
+    SessionName,
+    Setting,
+    TrafficSample,
+)
 
-from app.db.base import Base
-
-__all__ = ["Base"]
+__all__ = [
+    "Alert",
+    "CaptureSession",
+    "Device",
+    "Endpoint",
+    "PacketRecord",
+    "SessionConversation",
+    "SessionEndpoint",
+    "SessionName",
+    "Setting",
+    "TrafficSample",
+]

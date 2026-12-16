@@ -46,25 +46,26 @@ system-wide. Versions are pinned in `scripts/toolchain-requirements.txt`.
 
 ## 3. Npcap (live capture only)
 
-Offline analysis of `.pcap` files (Milestone 2) does not need Npcap.
+Analysing `.pcap`/`.pcapng` files does not need Npcap, and building the engine never needs the
+Npcap SDK: the engine loads `wpcap.dll` at runtime when it is installed.
 
-1. **Driver**: download the installer from https://npcap.com/#download and run it.
-   - Leave **"Restrict Npcap driver's access to Administrators only"** *unchecked*. Then the
-     engine can capture without elevation, and neither the API nor the dashboard ever needs
-     admin rights.
-   - "Install Npcap in WinPcap API-compatible mode" is optional; NetScope does not need it.
-2. **SDK** (to build the engine with live capture): download the *Npcap SDK* zip from the same
-   page, unpack it, for example to `C:\SDKs\npcap-sdk`, and point CMake at it:
+1. Download the installer from https://npcap.com/#download and run it (this needs admin rights
+   once).
+2. Leave **"Restrict Npcap driver's access to Administrators only"** *unchecked*. Then the engine
+   can capture as a normal user, and neither the API nor the dashboard ever needs admin rights.
+3. "Install Npcap in WinPcap API-compatible mode" is optional; NetScope does not need it.
+4. Check:
 
    ```powershell
-   $env:NPCAP_SDK_DIR = 'C:\SDKs\npcap-sdk'
-   Remove-Item -Recurse -Force engine\build\windows-zig   # reconfigure from scratch
-   .\scripts\build-engine.ps1
-   .\engine\build\windows-zig\netscope-engine.exe --health   # pcap_backend should be "npcap"; live_capture stays false until capture is implemented (M2/M3)
+   .\engine\build\windows-zig-release\netscope-engine.exe --health   # "live_capture": true, "pcap_backend": "npcap"
+   .\engine\build\windows-zig-release\netscope-engine.exe --list-interfaces
    ```
 
-   The Npcap SDK license permits use for building software against Npcap. The SDK is not
-   redistributed with NetScope.
+   The dashboard's *System status* card shows the same information, with the reason when live
+   capture is unavailable.
+
+> Live capture on Windows has **not** been tested by the project yet: the development machine
+> has no Npcap. The same code path was tested on Linux with libpcap. Please report results.
 
 ## 4. First-time setup
 
@@ -72,7 +73,8 @@ Offline analysis of `.pcap` files (Milestone 2) does not need Npcap.
 git clone <your-fork-url> NetScope
 cd NetScope
 .\scripts\bootstrap-toolchain.ps1        # skip if using MSVC + a system CMake
-.\scripts\build-engine.ps1               # configure, build and test the engine
+.\scripts\build-engine.ps1               # configure, build and test the engine (debug)
+.\scripts\build-engine.ps1 -Preset windows-zig-release   # optimised engine; the API prefers it
 .\scripts\setup.ps1                      # API venv + deps, DB migrations, npm ci
 ```
 
@@ -91,8 +93,24 @@ Two terminals:
 .\scripts\dev-web.ps1      # http://127.0.0.1:3000
 ```
 
-The API automatically finds the engine in `engine\build\<preset>\`. Set `NETSCOPE_ENGINE_PATH`
-to override this.
+The API automatically finds the engine in `engine\build\<preset>\` (the release build first).
+Set `NETSCOPE_ENGINE_PATH` to override this.
+
+### Analysing a capture file
+
+Open **Capture** in the dashboard, choose a `.pcap` or `.pcapng` file (up to 512 MiB) and press
+*Import and analyze*. The session appears in the session list; Overview, Traffic, Packets,
+Protocols, Devices, Endpoints, Alerts and Reports then show its data. From the command line:
+
+```powershell
+Invoke-RestMethod -Method Post -ContentType application/octet-stream `
+  -InFile .\tests\fixtures\pcap\mixed.pcap "http://127.0.0.1:8000/api/v1/capture/import?filename=mixed.pcap"
+```
+
+### Live capture
+
+With Npcap installed (§3), pick an interface on the **Capture** page, optionally a BPF filter
+and a duration, and press *Start live capture*. Capture only networks you are authorized to monitor.
 
 Quick check:
 
@@ -127,7 +145,8 @@ dashboard reports the engine as *unavailable* in this mode.
 | `cmake: The term 'cmake' is not recognized` | Run `.\scripts\bootstrap-toolchain.ps1`; `build-engine.ps1` adds `.tools\venv\Scripts` to PATH itself. |
 | `Zig toolchain wrapper not found` | Run `.\scripts\bootstrap-toolchain.ps1`, then delete `engine\build\windows-zig` and rebuild. |
 | CMake `Generator: Visual Studio 17 2022 could not find any instance` | Build Tools not installed: use `-Preset windows-zig` or install them (§2A). |
-| Engine `--health` shows `"pcap_backend":"none"` | Built without the Npcap SDK. Set `NPCAP_SDK_DIR` and rebuild from a clean build directory (§3). |
+| Engine `--health` shows `"live_capture": false` | Read `live_capture_detail`. Usually Npcap is not installed (§3). File import still works. |
+| Live capture fails with a permission error | Npcap was installed in admin-only mode. Re-run the Npcap installer and uncheck that option (§3). |
 | Dashboard shows **Backend unavailable** | API not running or a different port/host. Check `NEXT_PUBLIC_NETSCOPE_API_URL` in `apps\web\.env.local`. |
 | Live indicator stays **offline** | The dashboard origin is not in `NETSCOPE_CORS_ORIGINS` (the WebSocket origin check returns HTTP 403). Add the exact origin, e.g. `http://localhost:3000`. |
 | `next build`: `require() of ES Module ... magic-string` | Tailwind ≥ 4.3 on Node < 20.19. Keep the pinned Tailwind 4.2.x or upgrade Node. Delete `apps\web\.next` after changing versions. |
